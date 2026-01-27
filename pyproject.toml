@@ -54,10 +54,11 @@ dependencies = [
 
 [project.optional-dependencies]
 onnxexport = [
-    "onnx",
+    "onnx==1.19.1",
     "onnxsim",
     "onnx_graphsurgeon",
-    "onnxruntime"
+    "onnxruntime",
+    "onnxscript"
 ]
 metrics = [
     "tensorboard>=2.13.0",

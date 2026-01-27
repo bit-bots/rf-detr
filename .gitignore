@@ -174,9 +174,11 @@ cython_debug/
 .pypirc
 
 .idea/
+.vscode/
 
 # model artifacts
 rf-detr*
 output/*
+wandb/*
 
 train_test.py

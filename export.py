@@ -1,5 +1,8 @@
 from rfdetr import RFDETRNano
 
-model = RFDETRNano(pretrain_weights="/home/jan/git/bitbots/rf-detr/output/checkpoint_best_total.pth")
+model = RFDETRNano(
+    line_segmentation_head=True,
+    pretrain_weights="output/checkpoint_best_ema.pth",
+)
 
-model.export(simplify=True)
+model.export(simplify=True, fp16=True)

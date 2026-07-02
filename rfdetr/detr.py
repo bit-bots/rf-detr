@@ -164,6 +164,17 @@ class RFDETR:
         )
 
     def train_from_config(self, config: TrainConfig, **kwargs):
+        if config.line_segmentation_head != self.model_config.line_segmentation_head:
+            raise ValueError(
+                "line_segmentation_head must be set consistently on both the model "
+                f"constructor ({self.model_config.line_segmentation_head}) and .train() "
+                f"({config.line_segmentation_head}) — the model architecture is fixed at "
+                "construction time, while the dataset/loss are configured at train time. "
+                "Pass line_segmentation_head=True to both, e.g. "
+                "RFDETRNano(line_segmentation_head=True) and "
+                "model.train(line_segmentation_head=True, ...)."
+            )
+
         if config.dataset_file == "roboflow":
             class_names = self._load_classes(config.dataset_dir)
             num_classes = len(class_names) + 1

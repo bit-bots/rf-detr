@@ -86,6 +86,24 @@ def export_onnx(output_dir, model, input_names, input_tensors, output_names, dyn
     return output_file
 
 
+def onnx_to_fp16(onnx_dir: str, keep_io_types: bool = True, force: bool = False) -> str:
+    """Convert an ONNX model's weights/compute to float16, keeping ops that need higher
+    precision (e.g. Resize, reductions) in float32 automatically.
+    """
+    from onnxconverter_common import float16
+
+    fp16_onnx_dir = onnx_dir.replace(".onnx", ".fp16.onnx")
+    if os.path.isfile(fp16_onnx_dir) and not force:
+        return fp16_onnx_dir
+
+    print(f'start fp16 conversion of ONNX model: {onnx_dir}')
+    model = onnx.load(onnx_dir)
+    model_fp16 = float16.convert_float_to_float16(model, keep_io_types=keep_io_types)
+    onnx.save(model_fp16, fp16_onnx_dir)
+    print(f'Successfully converted ONNX model to fp16: {fp16_onnx_dir}')
+    return fp16_onnx_dir
+
+
 def onnx_simplify(onnx_dir:str, input_names, input_tensors, force=False):
     sim_onnx_dir = onnx_dir.replace(".onnx", ".sim.onnx")
     if os.path.isfile(sim_onnx_dir) and not force:

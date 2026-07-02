@@ -40,6 +40,8 @@ class ModelConfig(BaseModel):
     cls_loss_coef: float = 1.0
     segmentation_head: bool = False
     mask_downsample_ratio: int = 4
+    line_segmentation_head: bool = False
+    line_seg_downsample_ratio: int = 4
     license: str = "Apache-2.0"
 
     @field_validator("pretrain_weights", mode="after")
@@ -279,9 +281,12 @@ class TrainConfig(BaseModel):
     class_names: List[str] = None
     run_test: bool = True
     segmentation_head: bool = False
+    line_segmentation_head: bool = False
+    line_seg_dataset_dir: Optional[str] = None
+    line_seg_loss_coef: float = 0.5
     eval_max_dets: int = 500
 
-    @field_validator("dataset_dir", "output_dir", mode="after")
+    @field_validator("dataset_dir", "output_dir", "line_seg_dataset_dir", mode="after")
     @classmethod
     def expand_paths(cls, v: str) -> str:
         """

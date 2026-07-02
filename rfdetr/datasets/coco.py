@@ -18,9 +18,12 @@ COCO dataset which returns image_id for evaluation.
 
 Mostly copy-paste from https://github.com/pytorch/vision/blob/13b35ff/references/detection/coco_utils.py
 """
+import glob
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import numpy as np
 import pycocotools.mask as coco_mask
 import torch
 import torch.utils.data
@@ -28,6 +31,18 @@ import torchvision
 from PIL import Image
 
 import rfdetr.datasets.transforms as T
+
+
+def build_line_seg_index(line_seg_dataset_dir: str) -> Dict[str, str]:
+    """Index field-line segmentation PNGs by basename (extension-agnostic) across every
+    `<line_seg_dataset_dir>/*/segmentations/*.png` folder (e.g. train/ and test/), so
+    lookups work regardless of which split a given source image came from.
+    """
+    index: Dict[str, str] = {}
+    for path in glob.glob(os.path.join(line_seg_dataset_dir, "*", "segmentations", "*.png")):
+        basename = os.path.splitext(os.path.basename(path))[0]
+        index[basename] = path
+    return index
 
 
 def is_valid_coco_dataset(dataset_dir: str) -> bool:
@@ -69,17 +84,31 @@ def convert_coco_poly_to_mask(segmentations: List[Any], height: int, width: int)
 
 
 class CocoDetection(torchvision.datasets.CocoDetection):
-    def __init__(self, img_folder: Union[str, Path], ann_file: Union[str, Path], transforms: Optional[Any], include_masks: bool = False) -> None:
+    def __init__(self, img_folder: Union[str, Path], ann_file: Union[str, Path], transforms: Optional[Any], include_masks: bool = False, line_seg_index: Optional[Dict[str, str]] = None) -> None:
         super(CocoDetection, self).__init__(img_folder, ann_file)
         self._transforms = transforms
         self.include_masks = include_masks
         self.prepare = ConvertCoco(include_masks=include_masks)
+        self.line_seg_index = line_seg_index
 
     def __getitem__(self, idx: int) -> Tuple[Any, Any]:
         img, target = super(CocoDetection, self).__getitem__(idx)
         image_id = self.ids[idx]
         target = {'image_id': image_id, 'annotations': target}
         img, target = self.prepare(img, target)
+
+        if self.line_seg_index is not None:
+            file_name = self.coco.loadImgs(image_id)[0]['file_name']
+            basename = os.path.splitext(os.path.basename(file_name))[0]
+            if basename not in self.line_seg_index:
+                raise FileNotFoundError(
+                    f"No line segmentation mask found for '{file_name}' (looked up as '{basename}') "
+                    f"under the configured line_seg_dataset_dir."
+                )
+            line_mask_img = Image.open(self.line_seg_index[basename]).convert('L')
+            line_mask = torch.as_tensor(np.array(line_mask_img), dtype=torch.uint8)
+            target['line_mask'] = (line_mask == 127).unsqueeze(0)  # [1, H, W] bool
+
         if self._transforms is not None:
             img, target = self._transforms(img, target)
         return img, target
@@ -296,6 +325,14 @@ def build_roboflow_from_coco(image_set: str, args: Any, resolution: int) -> Coco
     patch_size = getattr(args, "patch_size", 16)
     num_windows = getattr(args, "num_windows", 4)
 
+    line_seg_index = None
+    if getattr(args, "line_segmentation_head", False):
+        line_seg_dataset_dir = getattr(args, "line_seg_dataset_dir", None)
+        assert line_seg_dataset_dir, (
+            "line_segmentation_head is enabled but line_seg_dataset_dir was not set"
+        )
+        line_seg_index = build_line_seg_index(line_seg_dataset_dir)
+
     if square_resize_div_64:
         dataset = CocoDetection(img_folder, ann_file, transforms=make_coco_transforms_square_div_64(
             image_set,
@@ -305,7 +342,7 @@ def build_roboflow_from_coco(image_set: str, args: Any, resolution: int) -> Coco
             skip_random_resize=not do_random_resize_via_padding,
             patch_size=patch_size,
             num_windows=num_windows
-        ), include_masks=include_masks)
+        ), include_masks=include_masks, line_seg_index=line_seg_index)
     else:
         dataset = CocoDetection(img_folder, ann_file, transforms=make_coco_transforms(
             image_set,
@@ -315,5 +352,5 @@ def build_roboflow_from_coco(image_set: str, args: Any, resolution: int) -> Coco
             skip_random_resize=not do_random_resize_via_padding,
             patch_size=patch_size,
             num_windows=num_windows
-        ), include_masks=include_masks)
+        ), include_masks=include_masks, line_seg_index=line_seg_index)
     return dataset

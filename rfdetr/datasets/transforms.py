@@ -65,6 +65,9 @@ def crop(image: PIL.Image.Image, target: Dict[str, Any], region: Tuple[int, int,
         target['masks'] = target['masks'][:, i:i + h, j:j + w]
         fields.append("masks")
 
+    if "line_mask" in target:
+        target['line_mask'] = target['line_mask'][:, i:i + h, j:j + w]
+
     # remove elements for which the boxes or masks that have zero area
     if "boxes" in target or "masks" in target:
         # favor boxes selection when defining which elements to keep
@@ -94,6 +97,9 @@ def hflip(image: PIL.Image.Image, target: Dict[str, Any]) -> Tuple[PIL.Image.Ima
 
     if "masks" in target:
         target['masks'] = target['masks'].flip(-1)
+
+    if "line_mask" in target:
+        target['line_mask'] = target['line_mask'].flip(-1)
 
     return flipped_image, target
 
@@ -156,6 +162,9 @@ def resize(image: PIL.Image.Image, target: Optional[Dict[str, Any]], size: Union
         target['masks'] = interpolate(
             target['masks'][:, None].float(), size, mode="nearest")[:, 0] > 0.5
 
+    if "line_mask" in target:
+        target['line_mask'] = interpolate(
+            target['line_mask'][:, None].float(), size, mode="nearest")[:, 0] > 0.5
 
     return rescaled_image, target
 
@@ -171,6 +180,9 @@ def pad(image: PIL.Image.Image, target: Optional[Dict[str, Any]], padding: Tuple
     if "masks" in target:
         target['masks'] = torch.nn.functional.pad(
             target['masks'], (0, padding[0], 0, padding[1]))
+    if "line_mask" in target:
+        target['line_mask'] = torch.nn.functional.pad(
+            target['line_mask'], (0, padding[0], 0, padding[1]))
     return padded_image, target
 
 
@@ -260,6 +272,10 @@ class SquareResize(object):
         if "masks" in target:
             target['masks'] = interpolate(
                 target['masks'][:, None].float(), (h, w), mode="nearest")[:, 0] > 0.5
+
+        if "line_mask" in target:
+            target['line_mask'] = interpolate(
+                target['line_mask'][:, None].float(), (h, w), mode="nearest")[:, 0] > 0.5
 
         return rescaled_img, target
 

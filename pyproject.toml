@@ -58,7 +58,8 @@ onnxexport = [
     "onnxsim",
     "onnx_graphsurgeon",
     "onnxruntime",
-    "onnxscript"
+    "onnxscript",
+    "onnxconverter-common"
 ]
 metrics = [
     "tensorboard>=2.13.0",

@@ -548,11 +548,13 @@ class Model:
         for callback in callbacks["on_train_end"]:
             callback()
 
-    def export(self, output_dir="output", infer_dir=None, simplify=False,  backbone_only=False, opset_version=17, verbose=True, force=False, shape=None, batch_size=1, **kwargs):
+    def export(self, output_dir="output", infer_dir=None, simplify=False,  backbone_only=False, opset_version=17, verbose=True, force=False, shape=None, batch_size=1, fp16=False, **kwargs):
         """Export the trained model to ONNX format"""
         print("Exporting model to ONNX format")
         try:
             from rfdetr.deploy.export import export_onnx, make_infer_image, onnx_simplify
+            if fp16:
+                from rfdetr.deploy.export import onnx_to_fp16
         except ImportError:
             print("It seems some dependencies for ONNX export are missing. Please run `pip install rfdetr[onnxexport]` and try again.")
             raise
@@ -573,23 +575,27 @@ class Model:
         input_tensors = make_infer_image(infer_dir, shape, batch_size, device).to(device)
         input_names = ['input']
         output_names = ['features'] if backbone_only else ['dets', 'labels']
+        if not backbone_only:
+            if self.args.segmentation_head:
+                output_names.append('masks')
+            if getattr(self.args, 'line_segmentation_head', False):
+                output_names.append('line_mask')
         dynamic_axes = None
         self.model.eval()
         with torch.no_grad():
             if backbone_only:
                 features = model(input_tensors)
                 print(f"PyTorch inference output shape: {features.shape}")
-            elif self.args.segmentation_head:
-                outputs = model(input_tensors)
-                dets = outputs['pred_boxes']
-                labels = outputs['pred_logits']
-                masks = outputs['pred_masks']
-                print(f"PyTorch inference output shapes - Boxes: {dets.shape}, Labels: {labels.shape}, Masks: {masks.shape}")
             else:
                 outputs = model(input_tensors)
                 dets = outputs['pred_boxes']
                 labels = outputs['pred_logits']
-                print(f"PyTorch inference output shapes - Boxes: {dets.shape}, Labels: {labels.shape}")
+                shapes_str = f"Boxes: {dets.shape}, Labels: {labels.shape}"
+                if self.args.segmentation_head:
+                    shapes_str += f", Masks: {outputs['pred_masks'].shape}"
+                if getattr(self.args, 'line_segmentation_head', False):
+                    shapes_str += f", Line mask: {outputs['pred_line_mask'].shape}"
+                print(f"PyTorch inference output shapes - {shapes_str}")
         model.cpu()
         input_tensors = input_tensors.cpu()
 
@@ -608,6 +614,7 @@ class Model:
 
         print(f"Successfully exported ONNX model to: {output_file}")
 
+        latest_output_file = output_file
         if simplify:
             sim_output_file = onnx_simplify(
                 onnx_dir=output_file,
@@ -616,6 +623,14 @@ class Model:
                 force=force
             )
             print(f"Successfully simplified ONNX model to: {sim_output_file}")
+            latest_output_file = sim_output_file
+
+        if fp16:
+            fp16_output_file = onnx_to_fp16(
+                onnx_dir=latest_output_file,
+                force=force
+            )
+            print(f"Successfully exported fp16 ONNX model to: {fp16_output_file}")
 
         print("ONNX export completed successfully")
         self.model = self.model.to(device)

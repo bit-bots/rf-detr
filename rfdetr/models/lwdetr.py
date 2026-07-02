@@ -30,6 +30,7 @@ from torch import nn
 from rfdetr.models.backbone import build_backbone
 from rfdetr.models.matcher import build_matcher
 from rfdetr.models.segmentation_head import (
+    LineSegmentationHead,
     SegmentationHead,
     calculate_uncertainty,
     get_uncertain_point_coords_with_randomness,
@@ -58,7 +59,8 @@ class LWDETR(nn.Module):
                  group_detr=1,
                  two_stage=False,
                  lite_refpoint_refine=False,
-                 bbox_reparam=False):
+                 bbox_reparam=False,
+                 line_segmentation_head=None):
         """ Initializes the model.
         Parameters:
             backbone: torch module of the backbone to be used. See backbone.py
@@ -77,6 +79,7 @@ class LWDETR(nn.Module):
         self.class_embed = nn.Linear(hidden_dim, num_classes)
         self.bbox_embed = MLP(hidden_dim, hidden_dim, 4, 3)
         self.segmentation_head = segmentation_head
+        self.line_segmentation_head = line_segmentation_head
 
         query_dim=4
         self.refpoint_embed = nn.Embedding(num_queries * group_detr, query_dim)
@@ -157,6 +160,10 @@ class LWDETR(nn.Module):
             samples = nested_tensor_from_tensor_list(samples)
         features, poss = self.backbone(samples)
 
+        pred_line_mask = None
+        if self.line_segmentation_head is not None:
+            pred_line_mask = self.line_segmentation_head(features[0].tensors, samples.tensors.shape[-2:])
+
         srcs = []
         masks = []
         for l, feat in enumerate(features):
@@ -223,10 +230,18 @@ class LWDETR(nn.Module):
                 if self.segmentation_head is not None:
                     out['pred_masks'] = masks_enc
 
+        if pred_line_mask is not None:
+            out['pred_line_mask'] = pred_line_mask
+
         return out
 
     def forward_export(self, tensors):
         srcs, _, poss = self.backbone(tensors)
+
+        outputs_line_mask = None
+        if self.line_segmentation_head is not None:
+            outputs_line_mask = self.line_segmentation_head(srcs[0], tensors.shape[-2:])
+
         # only use one group in inference
         refpoint_embed_weight = self.refpoint_embed.weight[:self.num_queries]
         query_feat_weight = self.query_feat.weight[:self.num_queries]
@@ -256,10 +271,12 @@ class LWDETR(nn.Module):
             if self.segmentation_head is not None:
                 outputs_masks = self.segmentation_head(srcs[0], [hs_enc,], tensors.shape[-2:], skip_blocks=True)[0]
 
+        outputs = (outputs_coord, outputs_class)
         if outputs_masks is not None:
-            return outputs_coord, outputs_class, outputs_masks
-        else:
-            return outputs_coord, outputs_class
+            outputs = outputs + (outputs_masks,)
+        if outputs_line_mask is not None:
+            outputs = outputs + (outputs_line_mask,)
+        return outputs
 
     @torch.jit.unused
     def _set_aux_loss(self, outputs_class, outputs_coord, outputs_masks):
@@ -307,7 +324,9 @@ class SetCriterion(nn.Module):
                 use_varifocal_loss=False,
                 use_position_supervised_loss=False,
                 ia_bce_loss=False,
-                mask_point_sample_ratio: int = 16,):
+                mask_point_sample_ratio: int = 16,
+                line_segmentation_head: bool = False,
+                line_seg_num_points: int = 2048,):
         """ Create the criterion.
         Parameters:
             num_classes: number of object categories, omitting the special no-object category
@@ -329,6 +348,8 @@ class SetCriterion(nn.Module):
         self.use_position_supervised_loss = use_position_supervised_loss
         self.ia_bce_loss = ia_bce_loss
         self.mask_point_sample_ratio = mask_point_sample_ratio
+        self.line_segmentation_head = line_segmentation_head
+        self.line_seg_num_points = line_seg_num_points
 
     def loss_labels(self, outputs, targets, indices, num_boxes, log=True):
         """Classification loss (Binary focal loss)
@@ -547,6 +568,37 @@ class SetCriterion(nn.Module):
         del target_masks
         return losses
 
+    def loss_line_mask(self, outputs, targets):
+        """Dense BCE + Dice loss for the field-line mask.
+        Unlike loss_masks, this is not driven by Hungarian matching: there's exactly one
+        predicted mask and one target mask per image, so we compare them directly. Images
+        within a batch may have different pre-padding sizes (multi-scale augmentation), so
+        we use normalized-coordinate point sampling (same trick as loss_masks) instead of
+        indexing pixels directly.
+        """
+        assert 'pred_line_mask' in outputs, "pred_line_mask missing in model outputs"
+        pred = outputs['pred_line_mask']  # [B, 1, Ht, Wt] logits
+        batch_size = pred.shape[0]
+        device = pred.device
+
+        # grid_sample requires the grid to match the input dtype; pred may be bf16/fp16
+        # under autocast, so do the (cheap) point sampling in float32 on both sides.
+        point_coords = torch.rand(batch_size, self.line_seg_num_points, 2, device=device, dtype=torch.float32)
+
+        pred_points = point_sample(pred.float(), point_coords, align_corners=False).squeeze(1)  # [B, P]
+
+        with torch.no_grad():
+            gt_points = torch.cat([
+                point_sample(
+                    t['line_mask'][None].float(), point_coords[i:i + 1], align_corners=False, mode='nearest'
+                )
+                for i, t in enumerate(targets)
+            ], dim=0).squeeze(1)  # [B, P]
+
+        return {
+            'loss_line_mask_ce': sigmoid_ce_loss_jit(pred_points, gt_points, batch_size),
+            'loss_line_mask_dice': dice_loss_jit(pred_points, gt_points, batch_size),
+        }
 
     def _get_src_permutation_idx(self, indices):
         # permute predictions following indices
@@ -621,6 +673,10 @@ class SetCriterion(nn.Module):
                 l_dict = self.get_loss(loss, enc_outputs, targets, indices, num_boxes, **kwargs)
                 l_dict = {k + '_enc': v for k, v in l_dict.items()}
                 losses.update(l_dict)
+
+        # Dense line-mask loss: single prediction, not matched/per-layer, so computed once.
+        if self.line_segmentation_head:
+            losses.update(self.loss_line_mask(outputs, targets))
 
         return losses
 
@@ -840,6 +896,7 @@ def build_model(args):
     transformer = build_transformer(args)
 
     segmentation_head = SegmentationHead(args.hidden_dim, args.dec_layers, downsample_ratio=args.mask_downsample_ratio) if args.segmentation_head else None
+    line_segmentation_head = LineSegmentationHead(args.hidden_dim, downsample_ratio=args.line_seg_downsample_ratio) if getattr(args, "line_segmentation_head", False) else None
 
     model = LWDETR(
         backbone,
@@ -852,6 +909,7 @@ def build_model(args):
         two_stage=args.two_stage,
         lite_refpoint_refine=args.lite_refpoint_refine,
         bbox_reparam=args.bbox_reparam,
+        line_segmentation_head=line_segmentation_head,
     )
     return model
 
@@ -872,6 +930,12 @@ def build_criterion_and_postprocessors(args):
             aux_weight_dict.update({k + '_enc': v for k, v in weight_dict.items()})
         weight_dict.update(aux_weight_dict)
 
+    line_segmentation_head = getattr(args, "line_segmentation_head", False)
+    if line_segmentation_head:
+        # single dense prediction, not per-decoder-layer, so not duplicated into aux_weight_dict
+        weight_dict['loss_line_mask_ce'] = args.line_seg_loss_coef
+        weight_dict['loss_line_mask_dice'] = args.line_seg_loss_coef
+
     losses = ['labels', 'boxes', 'cardinality']
     if args.segmentation_head:
         losses.append('masks')
@@ -884,14 +948,16 @@ def build_criterion_and_postprocessors(args):
                                 use_varifocal_loss = args.use_varifocal_loss,
                                 use_position_supervised_loss=args.use_position_supervised_loss,
                                 ia_bce_loss=args.ia_bce_loss,
-                                mask_point_sample_ratio=args.mask_point_sample_ratio)
+                                mask_point_sample_ratio=args.mask_point_sample_ratio,
+                                line_segmentation_head=line_segmentation_head)
     else:
         criterion = SetCriterion(args.num_classes + 1, matcher=matcher, weight_dict=weight_dict,
                                 focal_alpha=args.focal_alpha, losses=losses,
                                 group_detr=args.group_detr, sum_group_losses=sum_group_losses,
                                 use_varifocal_loss = args.use_varifocal_loss,
                                 use_position_supervised_loss=args.use_position_supervised_loss,
-                                ia_bce_loss=args.ia_bce_loss)
+                                ia_bce_loss=args.ia_bce_loss,
+                                line_segmentation_head=line_segmentation_head)
     criterion.to(device)
     postprocess = PostProcess(num_select=args.num_select)
 

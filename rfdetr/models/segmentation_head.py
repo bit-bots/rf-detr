@@ -156,6 +156,30 @@ class SegmentationHead(nn.Module):
         return [torch.einsum('bchw,bnc->bnhw', spatial_features_proj, qf) + self.bias]
 
 
+class LineSegmentationHead(nn.Module):
+    """Lightweight dense segmentation head for field lines.
+
+    Unlike `SegmentationHead`, this is not query-conditioned: it predicts a single
+    dense mask directly from the backbone/projector spatial features, independent of
+    the decoder. This keeps it cheap (a couple of depthwise-separable conv blocks on
+    an already-computed feature map) and avoids any per-query/Hungarian-matching cost.
+    """
+    def __init__(self, in_dim, num_blocks: int = 2, downsample_ratio: int = 4):
+        super().__init__()
+        self.downsample_ratio = downsample_ratio
+        self.blocks = nn.ModuleList([DepthwiseConvBlock(in_dim) for _ in range(num_blocks)])
+        self.out_conv = nn.Conv2d(in_dim, 1, kernel_size=1)
+
+    def forward(self, spatial_features: torch.Tensor, image_size: tuple[int, int]) -> torch.Tensor:
+        # spatial_features: (B, C, H, W)
+        # output: (B, 1, image_size[0] // r, image_size[1] // r) logits
+        target_size = (image_size[0] // self.downsample_ratio, image_size[1] // self.downsample_ratio)
+        x = F.interpolate(spatial_features, size=target_size, mode='bilinear', align_corners=False)
+        for block in self.blocks:
+            x = block(x)
+        return self.out_conv(x)
+
+
 def point_sample(input, point_coords, **kwargs):
     """
     A wrapper around :function:`torch.nn.functional.grid_sample` to support 3D point_coords tensors.

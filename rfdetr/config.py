@@ -283,7 +283,7 @@ class TrainConfig(BaseModel):
     segmentation_head: bool = False
     line_segmentation_head: bool = False
     line_seg_dataset_dir: Optional[str] = None
-    line_seg_loss_coef: float = 0.5
+    line_seg_loss_coef: float = 2.0
     eval_max_dets: int = 500
 
     @field_validator("dataset_dir", "output_dir", "line_seg_dataset_dir", mode="after")

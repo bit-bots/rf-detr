@@ -25,5 +25,5 @@ model.train(
     project=project,
     line_segmentation_head=True,
     line_seg_dataset_dir="/homes/17vahl/yoeo-detr/TORSO_21_dataset/data/reality",
-    line_seg_loss_coef=0.1,
+    line_seg_loss_coef=2.0,
 )
